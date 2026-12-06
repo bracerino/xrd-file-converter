@@ -1161,7 +1161,8 @@ def run_data_converter():
             }
         return metadata_dataframe(metadata)
 
-    st.markdown("### 📜 XRD File Format Converter (.xrdml, .ras, .rasx, .raw, .xy)")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 📜 XRD File Format Converter (.xrdml, .ras, .rasx, .raw, .xy)", key="fb_btn_format")
     with st.expander(f"How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:

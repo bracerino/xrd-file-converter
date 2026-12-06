@@ -167,7 +167,8 @@ def _default_y_label(normalization, stacked):
 def run_plotting_section():
     apply_button_style(["remove_all_files_plot"])
 
-    st.markdown("### 📈 Plotting")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 📈 Plotting", key="fb_btn_plotting")
     with st.expander("How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:

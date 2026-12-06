@@ -399,7 +399,8 @@ def get_y_axis_label(normalize, y_scale):
 
 
 def run_axis_converter():
-    st.markdown("### 🔄 XRD Data X/Y-Axis Converter")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 🔄 XRD Data X/Y-Axis Converter", key="fb_btn_axis")
     with st.expander(f"How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:

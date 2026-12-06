@@ -212,7 +212,8 @@ MERGE_FILE_HEADERS = {
 #  Streamlit entry point
 # --------------------------------------------------------------------------- #
 def run_chi_merge_section():
-    st.markdown("### 🧬 .xy Pattern Merge (Maximum Projection)")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 🧬 .xy Pattern Merge (Maximum Projection)", key="fb_btn_merge")
     with st.expander("How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:

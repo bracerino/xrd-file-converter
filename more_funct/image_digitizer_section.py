@@ -1675,7 +1675,8 @@ def _curve_toggles(candidates, drawn):
 def run_image_digitizer_section():
     """Streamlit UI: image or photo of a plot in, .xy files out."""
     apply_button_style(["digi_remove"])
-    st.title("🖼️ Image / Photo → .xy")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("# 🖼️ Image / Photo → .xy", key="fb_btn_digitizer")
     st.caption("Trace the curves in a picture of a plot — a figure from a paper, a "
                "screenshot, or a photo taken at an angle — and save them as .xy files.")
     with st.expander("How to **Cite**", icon="📚", expanded=False):

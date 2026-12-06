@@ -521,7 +521,8 @@ def _bg_settings_ui() -> tuple[str, dict]:
 
 
 def run_chi_scan_section():
-    st.markdown("### 🌐 2D Chi-Scan Viewer & Analyser")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 🌐 2D Chi-Scan Viewer & Analyser", key="fb_btn_chi_scan")
     with st.expander("How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:

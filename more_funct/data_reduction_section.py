@@ -79,7 +79,8 @@ def size_change(before, after):
 
 
 def run_data_reduction_section():
-    st.markdown("### ✂️ Reduction / Averaging")
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### ✂️ Reduction / Averaging", key="fb_btn_reduction")
     with st.expander("How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:
