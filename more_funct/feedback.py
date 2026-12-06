@@ -20,15 +20,15 @@ from email.message import EmailMessage
 import streamlit as st
 
 # Same labels as the tools in the sidebar's "Select Tool" list.
-TOOL_FORMAT_CONVERTER = "📄 File Format Converter"
+TOOL_FORMAT_CONVERTER = "File Format Converter"
 USAGE_OPTIONS = [
     TOOL_FORMAT_CONVERTER,
-    "🔄 X/Y-Axis Converter",
-    "✂️ Reduction / Averaging",
-    "📈 Plotting",
-    "🌐 Chi-Scan Viewer",
-    "🧬 Multiple .xy merge",
-    "🖼️ Image/Photo → .xy",
+    "X/Y-Axis Converter",
+    "Reduction / Averaging",
+    "Plotting",
+    "Chi-Scan Viewer",
+    "Multiple .xy merge",
+    "Image/Photo → .xy",
 ]
 FORMAT_OPTIONS = [".xrdml", ".ras", ".rasx", ".raw", ".xy"]
 
