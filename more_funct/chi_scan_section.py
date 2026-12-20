@@ -520,14 +520,8 @@ def _bg_settings_ui() -> tuple[str, dict]:
     return method, params
 
 
-def run_chi_scan_section():
-    from more_funct.feedback import heading_with_feedback
-    heading_with_feedback("### 🌐 2D Chi-Scan Viewer & Analyser", key="fb_btn_chi_scan")
-    with st.expander("How to **Cite**", icon="📚", expanded=False):
-        st.markdown("""
-        If you like the app, please cite the following source:
-        - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
-        """)
+def show_chi_scan_note():
+    """What the tool does; shown below the uploader until data are loaded."""
     st.info(
         "Upload a **PANalytical Empyrean** (or compatible) CSV file containing a "
         "chi-scan: columns *2Theta position*, *Chi position*, *Intensity*. "
@@ -538,6 +532,16 @@ def run_chi_scan_section():
         "**.xy** files in a ZIP archive."
     )
 
+
+def run_chi_scan_section():
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 🌐 2D Chi-Scan Viewer & Analyser", key="fb_btn_chi_scan")
+    with st.expander("How to **Cite**", icon="📚", expanded=False):
+        st.markdown("""
+        If you like the app, please cite the following source:
+        - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
+        """)
+
     uploaded = st.file_uploader(
         "Upload chi-scan CSV file or multiple .xrdml files",
         type=["csv", "txt", "dat", "xrdml"],
@@ -546,6 +550,7 @@ def run_chi_scan_section():
     )
 
     if not uploaded:
+        show_chi_scan_note()
         return
 
     xrdml_files = [f for f in uploaded if f.name.lower().endswith(".xrdml")]

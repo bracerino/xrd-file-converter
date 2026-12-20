@@ -1,12 +1,14 @@
 # data_reduction_section.py
 
 import streamlit as st
+from more_funct.batch_download import batch_download, read_batch
+from more_funct.example_data import example_silicon, show_upload_status, uploads_or_example
+from more_funct.extra_formats import EXTRA_EXTENSIONS
 from more_funct.ui_style import apply_button_style
 import pandas as pd
 import numpy as np
 import plotly.graph_objs as go
 from io import StringIO, BytesIO
-import zipfile
 
 from more_funct.download_log import log_download
 from more_funct.xrd_conversion import AXIS_UPLOAD_EXTENSIONS, load_xy_file, timestamp_suffix
@@ -78,6 +80,17 @@ def size_change(before, after):
             f"({sign}{abs(pct):.0f}%)")
 
 
+def show_data_reduction_note():
+    """What the tool does; shown below the uploader until data are loaded."""
+    st.info(
+        "✂️ Reduce the number of data points in your XRD patterns, e.g. to "
+        "shrink the file size: **keep every N-th point**, **average every N "
+        "points** (binning, also reduces noise) or **resample to a new step "
+        "size**. Upload single or multiple files - batch mode activates "
+        "automatically."
+    )
+
+
 def run_data_reduction_section():
     from more_funct.feedback import heading_with_feedback
     heading_with_feedback("### ✂️ Reduction / Averaging", key="fb_btn_reduction")
@@ -86,13 +99,6 @@ def run_data_reduction_section():
         If you like the app, please cite the following source:
         - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
         """)
-    st.info(
-        "✂️ Reduce the number of data points in your XRD patterns, e.g. to "
-        "shrink the file size: **keep every N-th point**, **average every N "
-        "points** (binning, also reduces noise) or **resample to a new step "
-        "size**. Upload single or multiple files - batch mode activates "
-        "automatically."
-    )
 
     # The uploader key holds a counter. Incrementing it (in the clear button
     # callback below) forces Streamlit to mount a fresh, empty file_uploader.
@@ -102,18 +108,23 @@ def run_data_reduction_section():
     def _clear_reduce_uploaded_files():
         st.session_state.reduce_uploader_key += 1
 
-    uploaded_files = st.file_uploader(
-        "Upload XRD Data File(s) (.xy, .txt, .dat, .csv, .xrdml, .ras, .rasx, .raw)",
+    upload_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    uploaded_files = upload_col.file_uploader(
+        "Upload XRD Data File(s) (.xy, .xye, .txt, .dat, .csv, .xrdml, .ras, .rasx, .raw, .uxd, .udf, .cpi, GSAS)",
         type=AXIS_UPLOAD_EXTENSIONS,
         accept_multiple_files=True,
         key=f"reduce_file_uploader_{st.session_state.reduce_uploader_key}"
     )
 
+    uploaded_files = uploads_or_example(uploaded_files, "reduce", status_col, example_silicon)
+
     if not uploaded_files:
-        st.info("👆 Upload your data file(s) to begin")
+        show_data_reduction_note()
         return
 
     is_batch = len(uploaded_files) > 1
+    apply_button_style(["remove_all_files_reduce"])
+    show_upload_status(status_col, len(uploaded_files), "reduce", _clear_reduce_uploaded_files, "remove_all_files_reduce")
 
     # Which file is shown in the preview. In batch mode a slider below the
     # plot lets the user switch files; its value is stored in session_state
@@ -137,19 +148,9 @@ def run_data_reduction_section():
     col1, col2 = st.columns([1, 1.5])
 
     with col1:
-        hdr_col, btn_col = st.columns([1.5, 1])
-        with hdr_col:
-            st.markdown("#### ⚙️ Reduction Settings")
-        with btn_col:
-            apply_button_style(["remove_all_files_reduce"])
-            st.button("🗑️ Remove all files",
-                      key="remove_all_files_reduce",
-                      on_click=_clear_reduce_uploaded_files,
-                      type="primary",
-                      width="stretch")
+        st.markdown("#### ⚙️ Reduction Settings")
 
         if is_batch:
-            st.success(f"✅ **Batch mode active:** {len(uploaded_files)} files uploaded")
             st.caption("Settings will apply to all files")
 
         reduce_method = st.radio(
@@ -219,7 +220,7 @@ def run_data_reduction_section():
             reduced_x, reduced_y, include_header,
             first_file.name, reduce_method, n_before).encode("utf-8"))
         size_msg = f"💾 File size: {size_change(size_before, size_after)}"
-        if first_file.name.lower().rsplit('.', 1)[-1] in ('xrdml', 'xml', 'ras', 'rasx', 'raw'):
+        if first_file.name.lower().rsplit('.', 1)[-1] in ('xrdml', 'xml', 'ras', 'rasx', 'raw', *EXTRA_EXTENSIONS):
             # A different input format: also give the size of the unreduced
             # data as .xy, which is the fair comparison for the reduction.
             size_xy = len(reduced_file_text(
@@ -231,34 +232,17 @@ def run_data_reduction_section():
                             if is_batch else ""))
 
         if is_batch:
-            if st.button("📦 Prepare All Reduced Files for Download (.zip)",
-                         type="primary",
-                         width='stretch'):
+            def _reduced_text(f, df):
+                x_data, y_data = reduce_points(df['X'].values, df['Y'].values,
+                                               reduce_method, reduce_params)
+                return reduced_file_text(x_data, y_data, include_header,
+                                         f.name, reduce_method, len(df))
 
-                zip_buffer = BytesIO()
-                with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-                    for uploaded_file in uploaded_files:
-                        df = load_xy_file(uploaded_file)
-                        if df is None:
-                            continue
-                        x_data, y_data = reduce_points(
-                            df['X'].values, df['Y'].values,
-                            reduce_method, reduce_params)
-                        new_filename = uploaded_file.name.rsplit('.', 1)[0] + '_reduced.xy'
-                        zf.writestr(new_filename, reduced_file_text(
-                            x_data, y_data, include_header,
-                            uploaded_file.name, reduce_method, len(df)))
-
-                st.download_button(
-                    label="⬇️ Download ZIP",
-                    data=zip_buffer.getvalue(),
-                    file_name=f"reduced_xrd_files_{timestamp_suffix()}.zip",
-                    mime="application/zip",
-                    type="primary",
-                    width='stretch',
-                    on_click=log_download,
-                    args=("Reduction / Averaging",),
-                )
+            batch_download(
+                [(f.name.rsplit('.', 1)[0] + '_reduced.xy', lambda f=f, df=df: _reduced_text(f, df))
+                 for f, df in read_batch(uploaded_files, load_xy_file, lambda d: d is not None)],
+                f"reduced_xrd_files_{timestamp_suffix()}.zip", "Reduction / Averaging", "reduce",
+                zip_label="📦 Download All Reduced Files (.zip)")
         else:
             default_name = first_file.name.rsplit('.', 1)[0] + '_reduced.xy'
             download_filename = st.text_input("Output filename:", default_name,

@@ -21,6 +21,8 @@ from scipy.ndimage import (
     uniform_filter1d,
 )
 
+from more_funct.example_data import example_chi_tilts, show_upload_status, uploads_or_example
+from more_funct.ui_style import apply_button_style
 from more_funct.download_log import log_download
 
 
@@ -211,14 +213,8 @@ MERGE_FILE_HEADERS = {
 # --------------------------------------------------------------------------- #
 #  Streamlit entry point
 # --------------------------------------------------------------------------- #
-def run_chi_merge_section():
-    from more_funct.feedback import heading_with_feedback
-    heading_with_feedback("### 🧬 .xy Pattern Merge (Maximum Projection)", key="fb_btn_merge")
-    with st.expander("How to **Cite**", icon="📚", expanded=False):
-        st.markdown("""
-        If you like the app, please cite the following source:
-        - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
-        """)
+def show_chi_merge_note():
+    """What the tool does; shown below the uploader until data are loaded."""
     st.info(
         "Merge two-column **.xy** patterns (`X  Intensity`) across all scans. "
         "The default **per-point maximum** preserves peaks that appear in only "
@@ -230,15 +226,38 @@ def run_chi_merge_section():
         "pattern for peak finding / phase ID only, and the raw data for Rietveld."
     )
 
-    uploaded = st.file_uploader(
+
+def run_chi_merge_section():
+    from more_funct.feedback import heading_with_feedback
+    heading_with_feedback("### 🧬 .xy Pattern Merge (Maximum Projection)", key="fb_btn_merge")
+    with st.expander("How to **Cite**", icon="📚", expanded=False):
+        st.markdown("""
+        If you like the app, please cite the following source:
+        - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
+        """)
+
+    # A new uploader key mounts an empty uploader: that removes all files.
+    st.session_state.setdefault("merge_uploader_key", 0)
+
+    def _clear_merge_files():
+        st.session_state.merge_uploader_key += 1
+
+    upload_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    uploaded = upload_col.file_uploader(
         "Upload .xy files to merge",
         type=["xy", "txt", "dat", "asc"],
         accept_multiple_files=True,
-        key="chi_merge_upload",
+        key=f"chi_merge_upload_{st.session_state.merge_uploader_key}",
     )
 
+    uploaded = uploads_or_example(uploaded, "merge", status_col, example_chi_tilts)
+
     if not uploaded:
+        show_chi_merge_note()
         return
+
+    apply_button_style(["remove_all_files_merge"])
+    show_upload_status(status_col, len(uploaded), "merge", _clear_merge_files, "remove_all_files_merge")
 
     if len(uploaded) < 2:
         st.warning("Please upload at least two .xy files to merge.")

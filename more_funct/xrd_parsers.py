@@ -668,17 +668,18 @@ def resample_to_regular_grid(df, step):
     The grid starts at the first x and runs up to (not past) the last one.
     Duplicate x values are averaged first so the interpolation is well defined.
     """
-    clean = (df[['2Theta', 'Intensity']].astype(float)
+    columns = [c for c in ('2Theta', 'Intensity', 'Sigma') if c in df]
+    clean = (df[columns].astype(float)
              .groupby('2Theta', as_index=False).mean()
              .sort_values('2Theta'))
     x = clean['2Theta'].to_numpy()
-    y = clean['Intensity'].to_numpy()
     step = float(step)
     if len(x) < 2 or step <= 0:
         return clean.reset_index(drop=True)
     n = int(np.floor((x[-1] - x[0]) / step + 1e-9)) + 1
     new_x = x[0] + np.arange(n) * step
-    return pd.DataFrame({'2Theta': new_x, 'Intensity': np.interp(new_x, x, y)})
+    return pd.DataFrame({'2Theta': new_x,
+                         **{c: np.interp(new_x, x, clean[c].to_numpy()) for c in columns[1:]}})
 
 
 def detect_x_axis(file_content):

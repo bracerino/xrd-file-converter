@@ -6,8 +6,8 @@ import xml.etree.ElementTree as ET
 from io import StringIO, BytesIO
 from datetime import datetime, timedelta
 import re
-import zipfile
 import struct
+import time
 
 from more_funct.xrd_conversion import run_axis_converter, convert_xaxis_data, get_axis_label, timestamp_suffix
 from more_funct.chi_scan_section import run_chi_scan_section
@@ -21,6 +21,11 @@ from more_funct.xrd_parsers import (extract_key_ras_metadata, metadata_dataframe
                          parse_xrdml, parse_ras, parse_rasx, parse_raw,
                          parse_xy, check_regular_grid, resample_to_regular_grid,
                          detect_x_axis)
+from more_funct.batch_download import EDIT_SETTLE_SECONDS, batch_download, read_batch
+from more_funct.example_data import clear_example, example_two_phases, uploads_or_example
+from more_funct.extra_formats import (EXTRA_EXTENSIONS, SNIFFED_EXTENSIONS, FormatError,
+                                      parse_extra, write_fullprof, write_fxye, write_uxd,
+                                      write_xye)
 
 
 # Characteristic wavelengths (Kα1, Kα2, Kβ) in Å of the usual laboratory
@@ -35,6 +40,25 @@ ANODE_PRESETS = {
     "Ag": (0.559422, 0.563813, 0.497069),
 }
 
+# Uploads that carry instrument settings (anode, wavelengths, tube, ...).
+INSTRUMENT_EXTENSIONS = ('xrdml', 'xml', 'ras', 'rasx', 'raw', 'uxd', 'udf', 'cpi')
+
+# Output formats in the order offered: key -> (label, file extension).
+OUTPUT_FORMATS = {
+    "XY": ("XY – two columns (.xy)", "xy"),
+    "XRDML": ("XRDML – PANalytical (.xrdml)", "xrdml"),
+    "RAS": ("RAS – Rigaku (.ras)", "ras"),
+    "RAW": ("RAW – Bruker binary (.raw)", "raw"),
+    "UXD": ("UXD – Bruker text (.uxd)", "uxd"),
+    "FXYE": ("GSAS / GSAS-II (.fxye)", "fxye"),
+    "XYE": ("XYE – TOPAS, GSAS-II (.xye)", "xye"),
+    "FULLPROF": ("FullProf, Ins = 0 (.dat)", "dat"),
+}
+# Formats without instrument settings: no table to edit before the download.
+PLAIN_FORMATS = ("XY", "FXYE", "XYE", "FULLPROF")
+# Formats that keep every x value, so an uneven step needs no interpolation.
+ANY_STEP_FORMATS = ("XY", "XYE")
+
 # Which rows of the metadata table hold that information, per output format.
 ANODE_ROWS = {
     "RAS": {"anode": "HW_XG_TARGET_NAME",
@@ -42,6 +66,10 @@ ANODE_ROWS = {
             "ka2": "HW_XG_WAVE_LENGTH_ALPHA2",
             "kb": "HW_XG_WAVE_LENGTH_BETA"},
     "RAW": {"anode": "X-ray Target",
+            "ka1": "K-Alpha1 (Å)",
+            "ka2": "K-Alpha2 (Å)",
+            "kb": "K-Beta (Å)"},
+    "UXD": {"anode": "X-ray Target",
             "ka1": "K-Alpha1 (Å)",
             "ka2": "K-Alpha2 (Å)",
             "kb": "K-Beta (Å)"},
@@ -161,6 +189,8 @@ SETTINGS_ROWS = {
             "ds": "Divergence Slit (DS)", "ss": "Scattering Slit (SS)",
             "rs": "Receiving Slit (RS)"},
     "RAW": {**ANODE_ROWS["RAW"], "time_per_step": "Time per Step (s)"},
+    "UXD": {**ANODE_ROWS["UXD"], "time_per_step": "Time per Step (s)",
+            "kv": "Voltage (kV)", "ma": "Current (mA)"},
 }
 
 
@@ -175,6 +205,49 @@ def apply_instrument_settings(meta_df, output_format, settings):
     if output_format == "RAS" and "speed" in settings:
         values["MEAS_SCAN_SPEED_UNIT"] = "deg/min"
     return set_metadata_rows(meta_df, values)
+
+
+@st.cache_data(show_spinner=False, max_entries=256)
+def _parse_pattern(name, content):
+    """Parse any supported upload into (data_df, key_metadata, full_metadata, x_axis).
+
+    x_axis is only detected for two-column text files (electron-diffraction
+    headers); the instrument formats are always 2θ.
+    """
+    ext = name.lower().rsplit('.', 1)[-1]
+    if ext == 'raw':
+        key_metadata, df = parse_raw(content)
+        return df, key_metadata, key_metadata, None
+    if ext == 'rasx':
+        full_metadata, key_metadata, df = parse_rasx(BytesIO(content))
+        return df, key_metadata, full_metadata, None
+    text = content.decode("utf-8", errors='replace')
+    if ext in EXTRA_EXTENSIONS + SNIFFED_EXTENSIONS:
+        try:
+            parsed = parse_extra(ext, text)
+        except FormatError as e:
+            st.error(f"`{name}`: {e}")
+            return None, None, None, None
+        if parsed is not None:
+            key_metadata, df = parsed
+            return df, key_metadata, key_metadata, None
+    if ext == 'ras':
+        full_metadata, key_metadata, df = parse_ras(text)
+        return df, key_metadata, full_metadata, None
+    if ext in ('xrdml', 'xml'):
+        key_metadata, df = parse_xrdml(text)
+        return df, key_metadata, key_metadata, None
+    return parse_xy(text), {}, {}, detect_x_axis(text)
+
+
+def load_pattern(uploaded_file):
+    """``_parse_pattern`` of an upload; cached, so reruns do not read it again."""
+    return _parse_pattern(uploaded_file.name, uploaded_file.getvalue())
+
+
+def show_data_converter_note():
+    """What the tool does; shown below the uploader until data are loaded."""
+    st.info("**Batch mode** is automatically activated when multiple files are uploaded.")
 
 
 def run_data_converter():
@@ -1126,6 +1199,10 @@ def run_data_converter():
         data_bytes = intensities.tobytes()
         return bytes(header) + data_bytes
 
+    def generate_uxd(metadata_df, data_df, filename):
+        meta_dict = pd.Series(metadata_df.Value.values, index=metadata_df.Parameter).to_dict()
+        return write_uxd(meta_dict, data_df, filename.rsplit('.', 1)[0])
+
     def get_default_metadata(format_type='XRDML'):
         now = datetime.now()
         if format_type == 'RAS':
@@ -1147,6 +1224,12 @@ def run_data_converter():
                 'K-Alpha1 (Å)': '1.54060', 'K-Alpha2 (Å)': '1.54439',
                 'K-Beta (Å)': '1.39225',
             }
+        elif format_type == 'UXD':
+            metadata = {
+                'X-ray Target': 'Cu', 'K-Alpha1 (Å)': '1.540598',
+                'K-Alpha2 (Å)': '1.544426', 'K-Beta (Å)': '1.392250',
+                'Voltage (kV)': '40', 'Current (mA)': '40', 'Time per Step (s)': '1.0',
+            }
         else:  # XRDML
             metadata = {
                 'Sample ID': '000000-0000 - Converted with XRDlicious', 'Sample Name': 'Converted Sample Name',
@@ -1162,7 +1245,7 @@ def run_data_converter():
         return metadata_dataframe(metadata)
 
     from more_funct.feedback import heading_with_feedback
-    heading_with_feedback("### 📜 XRD File Format Converter (.xrdml, .ras, .rasx, .raw, .xy)", key="fb_btn_format")
+    heading_with_feedback("### 📜 XRD File Format Converter (.xrdml, .ras, .rasx, .raw and others)", key="fb_btn_format")
     with st.expander(f"How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:
@@ -1176,11 +1259,6 @@ def run_data_converter():
     #    """,
     #    unsafe_allow_html=True
     #)
-    st.info(
-        "📄🔁📄 Upload one or more powder diffraction files and convert them to **.xy, .xrdml, .ras or .raw**. "
-        "Accepted input: **.xrdml, .ras, .rasx, .raw** and two-column data (**.xy, .dat, .txt, .csv**) — "
-        "formats may be **mixed** in one upload. \n\n ℹ️ For **.raw** (Bruker) files, please check that the converted "
-        "axis values are reasonable. \n\n **Batch mode** is automatically activated when multiple files are uploaded.")
 
     # The uploader key holds a counter. Incrementing it (in the clear button
     # callback below) forces Streamlit to mount a fresh, empty file_uploader,
@@ -1190,33 +1268,20 @@ def run_data_converter():
 
     def _clear_uploaded_files():
         st.session_state.uploader_key += 1
+        clear_example("format")
 
-    uploaded_files_raw = st.file_uploader("Upload Data File(s)",
-                                          type=["xrdml", "xml", "ras", "rasx", "xy", "dat", "txt", "raw", "csv"],
-                                          accept_multiple_files=True,
-                                          key=f"file_uploader_{st.session_state.uploader_key}")
+    # Uploader on the left; on the right the example button or, once files are
+    # loaded, the upload status and the remove button.
+    upload_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    with upload_col:
+        uploaded_files_raw = st.file_uploader("Upload Data File(s)",
+                                              type=["xrdml", "xml", "ras", "rasx", "xy", "dat", "txt", "raw", "csv",
+                                                    *EXTRA_EXTENSIONS],
+                                              accept_multiple_files=True,
+                                              key=f"file_uploader_{st.session_state.uploader_key}")
 
-    def load_pattern(uploaded_file):
-        """Parse any supported upload into (data_df, key_metadata, full_metadata, x_axis).
-
-        x_axis is only detected for two-column text files (electron-diffraction
-        headers); the instrument formats are always 2θ.
-        """
-        ext = uploaded_file.name.lower().rsplit('.', 1)[-1]
-        if ext == 'raw':
-            key_metadata, df = parse_raw(uploaded_file.getvalue())
-            return df, key_metadata, key_metadata, None
-        if ext == 'rasx':
-            full_metadata, key_metadata, df = parse_rasx(uploaded_file)
-            return df, key_metadata, full_metadata, None
-        text = uploaded_file.getvalue().decode("utf-8", errors='replace')
-        if ext == 'ras':
-            full_metadata, key_metadata, df = parse_ras(text)
-            return df, key_metadata, full_metadata, None
-        if ext in ('xrdml', 'xml'):
-            key_metadata, df = parse_xrdml(text)
-            return df, key_metadata, key_metadata, None
-        return parse_xy(text), {}, {}, detect_x_axis(text)
+    # The example behaves like an uploaded file; real uploads replace it.
+    uploaded_files_raw = uploads_or_example(uploaded_files_raw, "format", status_col, example_two_phases)
 
     def output_names(files, new_ext):
         """Output filename per upload; with mixed formats, sample.csv and
@@ -1230,7 +1295,10 @@ def run_data_converter():
             names.append(f"{stem}.{new_ext}")
         return names
 
-    if uploaded_files_raw:
+    if not uploaded_files_raw:
+        show_data_converter_note()
+        display_conversion_visual()
+    else:
         if isinstance(uploaded_files_raw, list):
             uploaded_files = uploaded_files_raw
         else:
@@ -1238,16 +1306,14 @@ def run_data_converter():
 
         input_exts = sorted({f.name.lower().rsplit('.', 1)[-1] for f in uploaded_files})
         formats_label = ", ".join(f"**.{e}**" for e in input_exts)
-        all_instrument = all(e in ('xrdml', 'xml', 'ras', 'rasx', 'raw') for e in input_exts)
+        all_instrument = all(e in INSTRUMENT_EXTENSIONS + EXTRA_EXTENSIONS for e in input_exts)
 
-        msg_col, clear_col = st.columns([4, 1])
-        with msg_col:
+        with status_col:
             if len(uploaded_files) > 1:
                 st.success(
                     f"✅ Successfully uploaded **{len(uploaded_files)}** files ({formats_label} format) - Batch mode activated")
             else:
                 st.success(f"✅ Successfully uploaded **1** file ({formats_label} format)")
-        with clear_col:
             apply_button_style(["remove_all_files_format"])
             st.button("🗑️ Remove all files",
                       key="remove_all_files_format",
@@ -1320,43 +1386,70 @@ def run_data_converter():
 
             # Instrument files are mostly converted to .xy, two-column data to
             # an instrument format, so that is what is preselected.
-            output_format = st.selectbox("Select Output Format", ['XY', 'XRDML', 'RAS', 'RAW'],
-                                         index=0 if all_instrument else 1)
+            # The X-ray source joins the output format on the right further down,
+            # for the formats that store instrument settings.
+            format_col, anode_col = st.columns(2, vertical_alignment="bottom")
+            output_format = format_col.selectbox("Select Output Format", list(OUTPUT_FORMATS),
+                                                 index=0 if all_instrument else 1,
+                                                 format_func=lambda f: OUTPUT_FORMATS[f][0])
+            file_extension = OUTPUT_FORMATS[output_format][1]
 
-            if output_format == 'XY':
-                include_header = st.checkbox("Include header in .xy file", value=False)
+            def _interpolation_step_input():
+                return st.number_input(
+                    f"Step for interpolation{' (°)' if is_2theta else ''}",
+                    min_value=1e-6,
+                    value=float(f"{grid_info['median_step']:.6g}"),
+                    step=float(f"{grid_info['median_step'] / 10:.2g}"),
+                    format="%.6f",
+                    key=f"xy_interp_step_{st.session_state.uploader_key}",
+                    help="Spacing of the regular grid written to the output file. "
+                         "Defaults to the median step of the data. In batch mode "
+                         "it is used for every file whose grid is irregular.")
+
+            if output_format in PLAIN_FORMATS:
+                include_header = False
+                if output_format == 'XY':
+                    include_header = st.checkbox("Include header in .xy file", value=False)
+                else:
+                    if not is_2theta:
+                        st.warning(
+                            f"⚠️ The x-axis of `{first_file.name}` is **{x_axis[2]}**, but this "
+                            f"format is read as 2θ in degrees. Convert the file to 2θ with the "
+                            f"**X/Y-Axis Converter** first.")
+                    if output_format in ('XYE', 'FXYE'):
+                        st.caption(
+                            "ℹ️ The third column is the standard uncertainty: taken from the "
+                            "uploaded file if it has one, otherwise √intensity. The latter is "
+                            "only right for **raw counts**, not for normalized, "
+                            "background-subtracted or counts-per-second data.")
+                    else:
+                        st.caption("ℹ️ Set **Ins = 0** in the FullProf .pcr file. FullProf then "
+                                   "takes √intensity as the uncertainty, so use **raw counts**.")
+                    if output_format not in ANY_STEP_FORMATS and not grid_info['regular']:
+                        interp_step = _interpolation_step_input()
+
+                def _plain_content(df, title):
+                    if output_format == 'XY':
+                        return convert_to_xy(df, include_header)
+                    if output_format == 'XYE':
+                        return write_xye(df)
+                    writer = write_fxye if output_format == 'FXYE' else write_fullprof
+                    return writer(_export_df(df), title)
 
                 if is_batch:
                     st.write(f"**Batch conversion for {len(uploaded_files)} files.**")
-                    zip_filename = st.text_input(
-                        "Enter filename for the .zip download:",
-                        f"converted_xy_files_{timestamp_suffix()}.zip",
-                        key="zip_name_to_xy")
-                    if not zip_filename.lower().endswith('.zip'):
-                        zip_filename += '.zip'
-                    if st.button("📦 Prepare All as .xy for Download (.zip)", type="primary", width='stretch'):
-                        zip_buffer = BytesIO()
-                        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-                            for uploaded_file, new_filename in zip(uploaded_files,
-                                                                   output_names(uploaded_files, 'xy')):
-                                df_to_convert = load_pattern(uploaded_file)[0]
-                                if df_to_convert is not None:
-                                    zf.writestr(new_filename, convert_to_xy(df_to_convert, include_header))
-
-                        st.download_button(
-                            label="📦 Download ZIP",
-                            data=zip_buffer.getvalue(),
-                            file_name=zip_filename,
-                            mime="application/zip",
-                            width='stretch',
-                            on_click=log_download,
-                            args=("File Format Converter",),
-                        )
+                    patterns = read_batch(uploaded_files, load_pattern, lambda p: p[0] is not None)
+                    batch_download(
+                        [(name, lambda f=f, p=p: _plain_content(p[0], f.name)) for (f, p), name in
+                         zip(patterns, output_names([f for f, _ in patterns], file_extension))],
+                        f"converted_{output_format.lower()}_files_{timestamp_suffix()}.zip",
+                        "File Format Converter", f"format_{output_format}",
+                        zip_label=f"📦 Download All as .{file_extension} (.zip)")
                 else:
-                    default_name = first_file.name.rsplit('.', 1)[0] + '.xy'
+                    default_name = first_file.name.rsplit('.', 1)[0] + f'.{file_extension}'
                     download_filename = st.text_input("Enter filename for download:", default_name)
-                    xy_data = convert_to_xy(data_df, include_header)
-                    st.download_button("⬇️ Download as .xy File", xy_data, download_filename, "text/plain",
+                    xy_data = _plain_content(data_df, first_file.name)
+                    st.download_button(f"⬇️ Download as .{file_extension} File", xy_data, download_filename, "text/plain",
                                        type="primary", width='stretch',
                                        on_click=log_download,
                                        args=("File Format Converter",))
@@ -1367,23 +1460,14 @@ def run_data_converter():
                         f"**{x_axis[2]}** (e.g. TEM electron diffraction). The x values are "
                         f"kept unchanged in the output file.")
                 if not grid_info['regular']:
-                    interp_step = st.number_input(
-                        f"Step for interpolation{' (°)' if is_2theta else ''}",
-                        min_value=1e-6,
-                        value=float(f"{grid_info['median_step']:.6g}"),
-                        step=float(f"{grid_info['median_step'] / 10:.2g}"),
-                        format="%.6f",
-                        key=f"xy_interp_step_{st.session_state.uploader_key}",
-                        help="Spacing of the regular grid written to the output file. "
-                             "Defaults to the median step of the data. In batch mode "
-                             "it is used for every file whose grid is irregular.")
+                    interp_step = _interpolation_step_input()
 
                 # The table is prefilled with the instrument settings (anode,
                 # wavelengths, tube, operator, times, ...) of the first uploaded
                 # file that has any; two-column files carry none.
                 source_file, source_settings = None, {}
                 for f in uploaded_files:
-                    if f.name.lower().rsplit('.', 1)[-1] not in ('xrdml', 'xml', 'ras', 'rasx', 'raw'):
+                    if f.name.lower().rsplit('.', 1)[-1] not in INSTRUMENT_EXTENSIONS:
                         continue
                     df_, key_, full_, _ = (load_pattern(f) if f is not first_file
                                            else (data_df, key_metadata, full_metadata, None))
@@ -1405,7 +1489,7 @@ def run_data_converter():
                 anode_options = list(ANODE_PRESETS)
                 anode_pref_key = f"anode_pref_{upload_sig}"
                 default_anode = st.session_state.get(anode_pref_key, source_anode)
-                anode_choice = st.selectbox(
+                anode_choice = anode_col.selectbox(
                     "Quick setting: X-ray source",
                     anode_options,
                     index=anode_options.index(default_anode) if default_anode in anode_options else 0,
@@ -1421,10 +1505,9 @@ def run_data_converter():
                 # table state by output format only (not the previewed file)
                 # — switching the preview file then keeps the edited values.
                 df_state_key = f"meta_df_{output_format}"
-                # Tracks whether the user has clicked "Apply Changes" for the
-                # current output format; the download section only appears once
-                # this is True.
-                applied_key = f"meta_applied_{output_format}"
+                # The table as last edited ("df") and the function building the
+                # download from it ("build"), both renewed on every run.
+                live = st.session_state.setdefault(f"meta_live_{output_format}", {})
                 anode_state_key = f"meta_anode_{output_format}"
                 editor_ver_key = f"meta_editor_ver_{output_format}"
 
@@ -1444,9 +1527,8 @@ def run_data_converter():
                         get_default_metadata(output_format), output_format, source_settings)
                     if anode_choice in ANODE_PRESETS and anode_choice != source_anode:
                         table = apply_anode_preset(table, output_format, anode_choice)
-                    st.session_state[df_state_key] = table
+                    st.session_state[df_state_key] = live["df"] = table
                     st.session_state[anode_state_key] = anode_choice
-                    st.session_state[applied_key] = False
                     st.session_state['meta_table_source'] = table_sig
                     _bump_editor()
 
@@ -1455,9 +1537,8 @@ def run_data_converter():
                 if (anode_choice in ANODE_PRESETS
                         and st.session_state.get(anode_state_key) != anode_choice):
                     st.session_state[df_state_key] = apply_anode_preset(
-                        st.session_state[df_state_key], output_format, anode_choice)
+                        live["df"], output_format, anode_choice)
                     st.session_state[anode_state_key] = anode_choice
-                    st.session_state[applied_key] = False
                     _bump_editor()
 
                 if source_file is not None:
@@ -1468,7 +1549,7 @@ def run_data_converter():
                         "Keep each file's own instrument settings", value=True,
                         key=f"keep_own_settings_{upload_sig}",
                         help="Files that carry instrument settings (.xrdml, .ras, .rasx, "
-                             ".raw) keep their own anode, wavelengths, tube voltage and "
+                             ".raw, .uxd, .udf, .cpi) keep their own anode, wavelengths, tube voltage and "
                              "current, operator, times, counting time / scan speed and "
                              "slits in the output. The table then supplies only what a "
                              "file does not have, and everything for two-column files.")
@@ -1476,96 +1557,62 @@ def run_data_converter():
                 st.caption("✏️ All values in the table below can be edited.")
 
                 edited_df = st.data_editor(
-                    st.session_state[df_state_key], num_rows="dynamic", height=425,
+                    st.session_state[df_state_key], num_rows="dynamic", height=340,
                     key=f"editor_{output_format}_v"
                         f"{st.session_state.get(editor_ver_key, 0)}")
 
-                if st.button("Apply Changes & Prepare Download", type="primary", width='stretch'):
-                    st.session_state[df_state_key] = edited_df
-                    st.session_state[applied_key] = True
-                    st.success(f"Settings applied. {output_format} file is ready for download below.")
+                live["df"] = edited_df
 
-                file_extensions = {'XRDML': 'xrdml', 'RAS': 'ras', 'RAW': 'raw'}
-                file_extension = file_extensions.get(output_format, 'txt')
-
-                if st.session_state.get(applied_key):
-                    applied_metadata_df = st.session_state[df_state_key]
-                    if is_batch:
-                        zip_filename = st.text_input(
-                            "Enter filename for the .zip download:",
-                            f"converted_to_{output_format}_{timestamp_suffix()}.zip",
-                            key=f"zip_name_from_xy_{output_format}")
-                        if not zip_filename.lower().endswith('.zip'):
-                            zip_filename += '.zip'
-                        zip_buffer = BytesIO()
-                        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-                            for uploaded_file, new_filename in zip(uploaded_files,
-                                                                   output_names(uploaded_files, file_extension)):
-                                df_to_convert, key_, full_, _ = load_pattern(uploaded_file)
-                                if df_to_convert is not None:
-                                    file_metadata_df = applied_metadata_df
-                                    if keep_own_settings and key_:
-                                        file_metadata_df = apply_instrument_settings(
-                                            applied_metadata_df, output_format, instrument_settings(
-                                                key_, full_, check_regular_grid(df_to_convert)['median_step']))
-                                    df_to_convert = _export_df(df_to_convert)
-                                    file_content_to_download = None
-                                    if output_format == 'RAS':
-                                        file_content_to_download = generate_ras(file_metadata_df, df_to_convert)
-                                    elif output_format == 'XRDML':
-                                        file_content_to_download = generate_xrdml(file_metadata_df,
-                                                                                  df_to_convert,
-                                                                                  filename=uploaded_file.name)
-                                    elif output_format == 'RAW':
-                                        file_content_to_download = generate_raw(file_metadata_df, df_to_convert)
-
-                                    if file_content_to_download:
-                                        zf.writestr(new_filename, file_content_to_download)
-
-                        st.download_button(
-                            label=f"📦 Download All as {output_format} (.zip)",
-                            data=zip_buffer.getvalue(),
-                            file_name=zip_filename,
-                            mime="application/zip",
-                            type="primary",
-                            width='stretch',
-                            on_click=log_download,
-                            args=("File Format Converter",),
-                        )
+                def _file_content(df, key_, full_, filename):
+                    # Cleared cells and unfinished rows fall back to the defaults.
+                    meta = edited_df.dropna(subset=["Parameter", "Value"])
+                    if is_batch and keep_own_settings and key_:
+                        meta = apply_instrument_settings(
+                            meta, output_format, instrument_settings(
+                                key_, full_, check_regular_grid(df)['median_step']))
+                    df = _export_df(df)
+                    if output_format == 'RAS':
+                        content = generate_ras(meta, df)
+                    elif output_format == 'XRDML':
+                        content = generate_xrdml(meta, df, filename=filename)
+                    elif output_format == 'RAW':
+                        content = generate_raw(meta, df)
                     else:
-                        default_name = first_file.name.rsplit('.', 1)[0] + f'.{file_extension}'
-                        download_filename = st.text_input("Enter filename for download:", default_name)
+                        content = generate_uxd(meta, df, filename)
+                    if not content:
+                        raise ValueError(f"{filename} could not be converted to {output_format}.")
+                    return content.encode("utf-8") if isinstance(content, str) else content
 
-                        file_content_to_download = None
-                        mime_type = 'application/octet-stream'
-                        export_df = _export_df(data_df)
-                        if output_format == 'RAS':
-                            file_content_to_download = generate_ras(applied_metadata_df, export_df)
-                            mime_type = 'text/plain'
-                        elif output_format == 'XRDML':
-                            file_content_to_download = generate_xrdml(applied_metadata_df, export_df,
-                                                                      filename=first_file.name)
-                            mime_type = 'application/xml'
-                        elif output_format == 'RAW':
-                            file_content_to_download = generate_raw(applied_metadata_df, export_df)
+                mime_type = {'XRDML': 'application/xml', 'RAW': 'application/octet-stream'}.get(
+                    output_format, 'text/plain')
+                if is_batch:
+                    patterns = read_batch(uploaded_files, load_pattern, lambda p: p[0] is not None)
+                    batch_download(
+                        [(name, lambda f=f, p=p: _file_content(p[0], p[1], p[2], f.name)) for (f, p), name in
+                         zip(patterns, output_names([f for f, _ in patterns], file_extension))],
+                        f"converted_to_{output_format}_{timestamp_suffix()}.zip",
+                        "File Format Converter", f"format_{output_format}", mime=mime_type,
+                        zip_label=f"📦 Download All as {output_format} (.zip)")
+                else:
+                    default_name = first_file.name.rsplit('.', 1)[0] + f'.{file_extension}'
+                    download_filename = st.text_input("Enter filename for download:", default_name)
+                    live["build"] = lambda: _file_content(
+                        data_df, key_metadata, full_metadata, first_file.name)
 
-                        if file_content_to_download:
-                            st.download_button(
-                                label=f"⬇️ Download as .{file_extension}",
-                                data=file_content_to_download,
-                                file_name=download_filename,
-                                mime=mime_type,
-                                type="primary",
-                                width='stretch',
-                                on_click=log_download,
-                                args=("File Format Converter",),
-                            )
+                    def _build_latest():
+                        time.sleep(EDIT_SETTLE_SECONDS)
+                        return live["build"]()
+
+                    st.download_button(f"⬇️ Download as .{file_extension}", data=_build_latest,
+                                       file_name=download_filename, mime=mime_type,
+                                       type="primary", width='stretch',
+                                       on_click=log_download, args=("File Format Converter",))
 
         with col2:
             st.markdown("#### 📈 Diffraction Pattern")
-            # The interpolation only happens for the instrument formats; a .xy
-            # output keeps the points as they are.
-            show_interp = output_format != 'XY' and not grid_info['regular']
+            # .xy and .xye outputs keep the points as they are; the other
+            # formats assume a constant step.
+            show_interp = output_format not in ANY_STEP_FORMATS and not grid_info['regular']
             if not show_interp:
                 fig = go.Figure(
                     go.Scatter(x=data_df['2Theta'], y=data_df['Intensity'], mode='lines', name='Intensity'))
@@ -1648,8 +1695,12 @@ def display_conversion_visual():
                         <div style="font-size: 0.8em; opacity: 0.9;">Rigaku ASCII / SmartLab</div>
                     </div>
                     <div style="background: linear-gradient(135deg, #74b9ff, #0984e3); color: white; padding: 11px 14px; border-radius: 8px; box-shadow: 0 3px 8px rgba(116, 185, 255, 0.4); margin: 6px; min-width: 168px; text-align: center;">
-                        <div style="font-size: 1.1em; font-weight: bold;">.raw</div>
-                        <div style="font-size: 0.8em; opacity: 0.9;">Bruker Binary</div>
+                        <div style="font-size: 1.1em; font-weight: bold;">.raw / .uxd</div>
+                        <div style="font-size: 0.8em; opacity: 0.9;">Bruker Binary / Text</div>
+                    </div>
+                    <div style="background: linear-gradient(135deg, #74b9ff, #0984e3); color: white; padding: 11px 14px; border-radius: 8px; box-shadow: 0 3px 8px rgba(116, 185, 255, 0.4); margin: 6px; min-width: 168px; text-align: center;">
+                        <div style="font-size: 1.1em; font-weight: bold;">.fxye / .xye / .dat</div>
+                        <div style="font-size: 0.8em; opacity: 0.9;">GSAS / TOPAS / FullProf</div>
                     </div>
                 </div>
             </div>
@@ -1922,18 +1973,18 @@ if __name__ == "__main__":
     
     css = '''
     <style>
-    .stTabs [data-baseweb="tab-list"] button [data-testid="stMarkdownContainer"] p {
+    .stTabs [role="tab"] [data-testid="stMarkdownContainer"] p {
         font-size: 1.15rem !important;
         color: #1e3a8a !important;
         font-weight: 600 !important;
         margin: 0 !important;
     }
 
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 20px !important;
+    .stTabs [role="tablist"] {
+        gap: 8px !important;
     }
 
-    .stTabs [data-baseweb="tab-list"] button {
+    .stTabs [role="tab"] {
         background-color: #f0f4ff !important;
         border-radius: 12px !important;
         padding: 8px 16px !important;
@@ -1942,19 +1993,19 @@ if __name__ == "__main__":
         color: #1e3a8a !important;
     }
 
-    .stTabs [data-baseweb="tab-list"] button:hover {
+    .stTabs [role="tab"]:hover {
         background-color: #dbe5ff !important;
         cursor: pointer;
     }
 
-    .stTabs [data-baseweb="tab-list"] button[aria-selected="true"] {
+    .stTabs [role="tab"][aria-selected="true"] {
         background-color: #e0e7ff !important;
         color: #1e3a8a !important;
         font-weight: 700 !important;
         box-shadow: 0 2px 6px rgba(30, 58, 138, 0.3) !important;
     }
 
-    .stTabs [data-baseweb="tab-list"] button:focus {
+    .stTabs [role="tab"]:focus {
         outline: none !important;
     }
     </style>
@@ -1962,8 +2013,13 @@ if __name__ == "__main__":
 
     st.markdown(css, unsafe_allow_html=True)
 
+    # Taller upload field: an easier target for drag and drop (all tools).
+    st.markdown("""<style>
+    [data-testid="stFileUploaderDropzone"] { min-height: 150px; align-items: center; }
+    </style>""", unsafe_allow_html=True)
+
     st.sidebar.title("XRD Converter Tools")
-    st.sidebar.caption("**v0.9.0** — 2026-11-15")
+    st.sidebar.caption("**v0.9.1** — 2026-12-20")
     # Same look as st.info, written in HTML so the GitHub icon can be inlined.
     st.sidebar.markdown(
         '<div style="background-color:rgba(28,131,225,0.1);color:rgb(0,66,128);'
@@ -1990,7 +2046,6 @@ if __name__ == "__main__":
 
     if tool_choice == "📄 File Format Converter":
         run_data_converter()
-        display_conversion_visual()
     elif tool_choice == "✂️ Reduction / Averaging":
         run_data_reduction_section()
     elif tool_choice == "📈 Plotting":

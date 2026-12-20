@@ -8,7 +8,6 @@ click. Files may be mixed: a .ras and a .csv can be plotted side by side.
 
 import io
 import re
-import zipfile
 from io import BytesIO
 
 import numpy as np
@@ -19,6 +18,9 @@ import streamlit as st
 from more_funct.download_log import log_download
 from more_funct.ui_style import apply_button_style
 from more_funct.xrd_conversion import timestamp_suffix
+from more_funct.batch_download import batch_download
+from more_funct.example_data import example_two_phases, show_upload_status, uploads_or_example
+from more_funct.extra_formats import EXTRA_EXTENSIONS, SNIFFED_EXTENSIONS, parse_extra
 from more_funct.xrd_parsers import parse_xrdml, parse_ras, parse_rasx, parse_raw
 
 # Colour-blind friendly qualitative palette, reused cyclically.
@@ -29,7 +31,7 @@ PALETTE = [
 
 TEXT_EXTENSIONS = ('xy', 'dat', 'txt', 'csv', 'asc', 'prn')
 SUPPORTED_EXTENSIONS = ["xy", "dat", "txt", "csv", "asc", "prn",
-                        "xrdml", "xml", "ras", "rasx", "raw"]
+                        "xrdml", "xml", "ras", "rasx", "raw", *EXTRA_EXTENSIONS]
 
 NORMALIZATIONS = [
     "Raw data (no scaling)",
@@ -94,8 +96,11 @@ def _load_table(file_name, file_bytes):
             _, _, data_df = parse_rasx(BytesIO(file_bytes))
         elif extension == 'raw':
             _, data_df = parse_raw(file_bytes)
-        elif extension in TEXT_EXTENSIONS:
-            data_df = _parse_text_columns(file_bytes.decode("utf-8", errors='replace'))
+        elif extension in TEXT_EXTENSIONS + EXTRA_EXTENSIONS:
+            text = file_bytes.decode("utf-8", errors='replace')
+            parsed = (parse_extra(extension, text)
+                      if extension in EXTRA_EXTENSIONS + SNIFFED_EXTENSIONS else None)
+            data_df = parsed[1] if parsed else _parse_text_columns(text)
         else:
             return None, f"Unsupported file type: .{extension}"
     except Exception as exc:                                   # noqa: BLE001
@@ -164,6 +169,16 @@ def _default_y_label(normalization, stacked):
 # ──────────────────────────────────────────────────────────────────────────
 #  Main entry point
 # ──────────────────────────────────────────────────────────────────────────
+def show_plotting_note():
+    """What the tool does; shown below the uploader until data are loaded."""
+    st.info(
+        "📈 Upload **one or more** diffraction patterns and compare them in one interactive plot. "
+        "Supported: **.xy, .xye, .dat, .txt, .csv, .xrdml, .ras, .rasx, .raw, .uxd, .udf, .cpi** and GSAS files.\n\n"
+        "📚 With two or more files the curves are **stacked automatically**; use the *Gap* slider to "
+        "spread them out, or switch stacking off to overlay them."
+    )
+
+
 def run_plotting_section():
     apply_button_style(["remove_all_files_plot"])
 
@@ -175,12 +190,6 @@ def run_plotting_section():
         - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
         """)
 
-    st.info(
-        "📈 Upload **one or more** diffraction patterns and compare them in one interactive plot. "
-        "Supported: **.xy, .dat, .txt, .csv, .xrdml, .ras, .rasx, .raw**.\n\n"
-        "📚 With two or more files the curves are **stacked automatically**; use the *Gap* slider to "
-        "spread them out, or switch stacking off to overlay them."
-    )
 
     if "plot_uploader_key" not in st.session_state:
         st.session_state.plot_uploader_key = 0
@@ -188,12 +197,15 @@ def run_plotting_section():
     def _clear_plot_files():
         st.session_state.plot_uploader_key += 1
 
-    uploaded_files = st.file_uploader(
+    upload_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    uploaded_files = upload_col.file_uploader(
         "Upload Data File(s)",
         type=SUPPORTED_EXTENSIONS,
         accept_multiple_files=True,
         key=f"plot_file_uploader_{st.session_state.plot_uploader_key}",
     )
+
+    uploaded_files = uploads_or_example(uploaded_files, "plot", status_col, example_two_phases)
 
     if not uploaded_files:
         st.markdown(
@@ -201,18 +213,11 @@ def run_plotting_section():
             "Two-column data separated by spaces, tabs, commas or semicolons is read "
             "automatically — header and comment lines are skipped for you."
         )
+        show_plotting_note()
         return
 
-    message_col, clear_col = st.columns([4, 1])
-    with message_col:
-        formats = sorted({f.name.lower().rsplit('.', 1)[-1] for f in uploaded_files})
-        st.success(
-            f"✅ Loaded **{len(uploaded_files)}** file(s) "
-            f"(**{', '.join('.' + e for e in formats)}**)."
-        )
-    with clear_col:
-        st.button("🗑️ Remove all files", key="remove_all_files_plot", type="primary",
-                  width='stretch', on_click=_clear_plot_files)
+    show_upload_status(status_col, len(uploaded_files), "plot", _clear_plot_files,
+                       "remove_all_files_plot")
 
     # A signature of the current file set: widget keys derived from it reset
     # the per-curve controls whenever the uploaded files change.
@@ -547,38 +552,21 @@ def run_plotting_section():
                                           key=f"plot_delim_{signature}")
     delimiter = delimiters[delimiter_label]
 
-    zip_buffer = BytesIO()
-    used_names = set()
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for curve in curves:
-            x_data, y_data = curve["x"], curve["y"]
-            if x_range:
-                inside = (x_data >= x_range[0]) & (x_data <= x_range[1])
-                x_data, y_data = x_data[inside], y_data[inside]
-            text_buffer = io.StringIO()
-            text_buffer.write(f"# {x_label}{delimiter}{y_label}\n")
-            pd.DataFrame({"x": x_data, "y": y_data}).to_csv(
-                text_buffer, sep=delimiter, header=False, index=False, float_format='%.6f')
-
-            # Two uploads can share a base name (e.g. sample.ras and sample.xy),
-            # so make the entry names unique inside the archive.
-            entry_name = f"{curve['file_name'].rsplit('.', 1)[0]}_plotted.xy"
-            if entry_name in used_names:
-                entry_name = f"{curve['file_name'].rsplit('.', 1)[0]}_{curve['index'] + 1}_plotted.xy"
-            used_names.add(entry_name)
-            archive.writestr(entry_name, text_buffer.getvalue())
+    plotted_files = []
+    for curve in curves:
+        x_data, y_data = curve["x"], curve["y"]
+        if x_range:
+            inside = (x_data >= x_range[0]) & (x_data <= x_range[1])
+            x_data, y_data = x_data[inside], y_data[inside]
+        text_buffer = io.StringIO()
+        text_buffer.write(f"# {x_label}{delimiter}{y_label}\n")
+        pd.DataFrame({"x": x_data, "y": y_data}).to_csv(
+            text_buffer, sep=delimiter, header=False, index=False, float_format='%.6f')
+        plotted_files.append((f"{curve['file_name'].rsplit('.', 1)[0]}_plotted.xy", text_buffer.getvalue))
 
     with download2:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        st.download_button(
-            "📦 Download plotted data (.zip)",
-            data=zip_buffer.getvalue(),
-            file_name=f"plotted_data_{timestamp_suffix()}.zip",
-            mime="application/zip",
-            width='stretch',
-            on_click=log_download,
-            args=("Plotting",),
-        )
+        batch_download(plotted_files, f"plotted_data_{timestamp_suffix()}.zip", "Plotting", "plot",
+                       edit_zip_name=False, zip_label="📦 Download plotted data (.zip)")
 
     # The self-contained HTML embeds plotly.js (~5 MB), so it is only built on
     # request and rebuilt whenever the plot changes.

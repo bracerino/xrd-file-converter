@@ -30,7 +30,7 @@ USAGE_OPTIONS = [
     "Multiple .xy merge",
     "Image/Photo → .xy",
 ]
-FORMAT_OPTIONS = [".xrdml", ".ras", ".rasx", ".raw", ".xy"]
+FORMAT_OPTIONS = [".xrdml", ".ras", ".rasx", ".raw", ".uxd", ".fxye", ".xye", ".dat", ".xy"]
 
 MAX_SHORT = 200
 MAX_TEXT = 3000
@@ -129,9 +129,9 @@ def _feedback_dialog():
 
     if TOOL_FORMAT_CONVERTER in usage:
         st.markdown(f"Which formats do you convert with the File Format Converter? {OPTIONAL}")
-        fmt_cols = st.columns(len(FORMAT_OPTIONS))
+        fmt_cols = st.columns(5)
         for j, fmt in enumerate(FORMAT_OPTIONS):
-            with fmt_cols[j]:
+            with fmt_cols[j % 5]:
                 if st.checkbox(fmt, key=f"fb_fmt_{j}"):
                     formats.append(fmt)
 

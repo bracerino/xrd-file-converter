@@ -7,9 +7,11 @@ import numpy as np
 import plotly.graph_objs as go
 from io import StringIO, BytesIO
 from datetime import datetime
-import zipfile
 
 from more_funct.download_log import log_download
+from more_funct.batch_download import batch_download, read_batch
+from more_funct.example_data import example_two_phases, show_upload_status, uploads_or_example
+from more_funct.extra_formats import EXTRA_EXTENSIONS, SNIFFED_EXTENSIONS, FormatError, parse_extra
 from more_funct.xrd_parsers import parse_xrdml, parse_ras, parse_rasx, parse_raw, parse_xy
 
 
@@ -116,18 +118,18 @@ def remove_background(x, y, method, params):
 
 
 AXIS_UPLOAD_EXTENSIONS = ["xy", "txt", "dat", "csv", "data",
-                          "xrdml", "xml", "ras", "rasx", "raw"]
+                          "xrdml", "xml", "ras", "rasx", "raw", *EXTRA_EXTENSIONS]
 
 
-def load_xy_file(uploaded_file):
+@st.cache_data(show_spinner=False, max_entries=256)
+def _parse_xy_table(name, file_bytes):
     """Read an uploaded file into a DataFrame with ``X``/``Y`` columns.
 
     Instrument formats (.xrdml, .ras, .rasx, .raw) go through the shared
     parsers in ``xrd_parsers``; anything else is read as a plain two-column
     text table.
     """
-    extension = uploaded_file.name.lower().rsplit('.', 1)[-1]
-    file_bytes = uploaded_file.getvalue()
+    extension = name.lower().rsplit('.', 1)[-1]
 
     if extension in ('xrdml', 'xml'):
         _, df = parse_xrdml(file_bytes.decode("utf-8", errors='replace'))
@@ -138,15 +140,27 @@ def load_xy_file(uploaded_file):
     elif extension == 'raw':
         _, df = parse_raw(file_bytes)
     else:
+        text = file_bytes.decode("utf-8", errors='replace')
+        try:
+            parsed = (parse_extra(extension, text)
+                      if extension in EXTRA_EXTENSIONS + SNIFFED_EXTENSIONS else None)
+        except FormatError as e:
+            st.error(f"`{name}`: {e}")
+            return None
         # parse_xy skips headers of any length (e.g. TEM ProcessDiffraction
         # .dat files) and extra columns.
-        df = parse_xy(file_bytes.decode("utf-8", errors='replace'))
+        df = parsed[1] if parsed else parse_xy(text)
 
     if df is None or df.empty:
         return None
     df = df.iloc[:, :2].copy()
     df.columns = ['X', 'Y']
     return df.dropna().astype(float).reset_index(drop=True)
+
+
+def load_xy_file(uploaded_file):
+    """``_parse_xy_table`` of an upload; cached, so reruns do not read it again."""
+    return _parse_xy_table(uploaded_file.name, uploaded_file.getvalue())
 
 
 def convert_xaxis_data(x_values, input_format, output_format,
@@ -398,6 +412,17 @@ def get_y_axis_label(normalize, y_scale):
         return "Intensity (counts)"
 
 
+def show_axis_converter_note():
+    """What the tool does; shown below the uploader until data are loaded."""
+    st.info(
+        "📊 Convert your XRD data between different x-axis formats: "
+        "**2θ** (different wavelengths) ↔️ **d-spacing** ↔️ **q-vector**, "
+        "apply **divergence slit** corrections (fixed ↔️ auto), and "
+        "**remove the background** from the intensity. "
+        "Upload single or multiple files - batch mode activates automatically."
+    )
+
+
 def run_axis_converter():
     from more_funct.feedback import heading_with_feedback
     heading_with_feedback("### 🔄 XRD Data X/Y-Axis Converter", key="fb_btn_axis")
@@ -406,13 +431,6 @@ def run_axis_converter():
         If you like the app, please cite the following source:
         - **XRDlicious, 2025** – [Lebeda, Miroslav, et al. XRDlicious: an interactive web-based platform for online calculation of diffraction patterns and radial distribution functions from crystal structures. Journal of Applied Crystallography, 2025, 58.5.](https://doi.org/10.1107/S1600576725005370).
         """)
-    st.info(
-        "📊 Convert your XRD data between different x-axis formats: "
-        "**2θ** (different wavelengths) ↔️ **d-spacing** ↔️ **q-vector**, "
-        "apply **divergence slit** corrections (fixed ↔️ auto), and "
-        "**remove the background** from the intensity. "
-        "Upload single or multiple files - batch mode activates automatically."
-    )
 
     # The uploader key holds a counter. Incrementing it (in the clear button
     # callback below) forces Streamlit to mount a fresh, empty file_uploader,
@@ -423,20 +441,25 @@ def run_axis_converter():
     def _clear_axis_uploaded_files():
         st.session_state.axis_uploader_key += 1
 
-    uploaded_files_raw = st.file_uploader(
-        "Upload XRD Data File(s) (.xy, .txt, .dat, .csv, .xrdml, .ras, .rasx, .raw)",
+    upload_col, status_col = st.columns([3, 1], vertical_alignment="center")
+    uploaded_files_raw = upload_col.file_uploader(
+        "Upload XRD Data File(s) (.xy, .xye, .txt, .dat, .csv, .xrdml, .ras, .rasx, .raw, .uxd, .udf, .cpi, GSAS)",
         type=AXIS_UPLOAD_EXTENSIONS,
         accept_multiple_files=True,
         key=f"axis_file_uploader_{st.session_state.axis_uploader_key}"
     )
 
+    uploaded_files_raw = uploads_or_example(uploaded_files_raw, "axis", status_col, example_two_phases)
+
     if not uploaded_files_raw:
-        st.info("👆 Upload your data file(s) to begin")
+        show_axis_converter_note()
         return
 
     uploaded_files = uploaded_files_raw if isinstance(uploaded_files_raw, list) else [uploaded_files_raw]
 
     is_batch = len(uploaded_files) > 1
+    apply_button_style(["remove_all_files_axis"])
+    show_upload_status(status_col, len(uploaded_files), "axis", _clear_axis_uploaded_files, "remove_all_files_axis")
 
     # Which file is shown in the preview column. In batch mode a slider below
     # the plot lets the user switch files; its value is stored in session_state
@@ -463,19 +486,9 @@ def run_axis_converter():
     col1, col2 = st.columns([1, 1.5])
 
     with col1:
-        hdr_col, btn_col = st.columns([1.5, 1])
-        with hdr_col:
-            st.markdown("#### ⚙️ Conversion Settings")
-        with btn_col:
-            apply_button_style(["remove_all_files_axis"])
-            st.button("🗑️ Remove all files",
-                      key="remove_all_files_axis",
-                      on_click=_clear_axis_uploaded_files,
-                      type="primary",
-                      width="stretch")
+        st.markdown("#### ⚙️ Conversion Settings")
 
         if is_batch:
-            st.success(f"✅ **Batch mode active:** {len(uploaded_files)} files uploaded")
             st.caption("Settings will apply to all files")
 
         tab1, tab2, tab3 = st.tabs(
@@ -798,96 +811,74 @@ def run_axis_converter():
 
         if any_conversion:
             if is_batch:
-                zip_filename = st.text_input(
-                    "Output .zip filename:",
-                    f"converted_xrd_files_{timestamp_suffix()}.zip",
-                    key="axis_zip_name")
-                if not zip_filename.lower().endswith('.zip'):
-                    zip_filename += '.zip'
-                if st.button("📦 Prepare All Converted Files for Download (.zip)",
-                             type="primary",
-                             width='stretch'):
+                def _converted_text(df):
+                    x_data = df['X'].values
+                    y_data = df['Y'].values
+                    # The slit correction needs the angle the data
+                    # were measured at, which the x-axis conversion
+                    # below may overwrite.
+                    x_measured = np.asarray(x_data, dtype=float)
 
-                    zip_buffer = BytesIO()
-                    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-                        for uploaded_file in uploaded_files:
-                            df = load_xy_file(uploaded_file)
+                    if bg_active:
+                        y_data = remove_background(
+                            x_data, y_data, bg_method, bg_params)
 
-                            if df is not None:
-                                x_data = df['X'].values
-                                y_data = df['Y'].values
-                                # The slit correction needs the angle the data
-                                # were measured at, which the x-axis conversion
-                                # below may overwrite.
-                                x_measured = np.asarray(x_data, dtype=float)
+                    if input_format != 'No conversion' and output_format:
+                        x_converted = convert_xaxis_data(
+                            x_data,
+                            input_format,
+                            output_format,
+                            input_wavelength,
+                            output_wavelength
+                        )
 
-                                if bg_active:
-                                    y_data = remove_background(
-                                        x_data, y_data, bg_method, bg_params)
+                        valid_mask = ~np.isnan(x_converted)
+                        x_data = x_converted[valid_mask]
+                        y_data = y_data[valid_mask]
+                        x_measured = x_measured[valid_mask]
 
-                                if input_format != 'No conversion' and output_format:
-                                    x_converted = convert_xaxis_data(
-                                        x_data,
-                                        input_format,
-                                        output_format,
-                                        input_wavelength,
-                                        output_wavelength
-                                    )
+                    two_theta = slit_two_theta(
+                        x_measured, x_data, input_format, output_format)
 
-                                    valid_mask = ~np.isnan(x_converted)
-                                    x_data = x_converted[valid_mask]
-                                    y_data = y_data[valid_mask]
-                                    x_measured = x_measured[valid_mask]
+                    if slit_conversion_type != "No conversion" and two_theta is not None:
+                        y_data = apply_slit_conversion(
+                            two_theta,
+                            y_data,
+                            slit_conversion_type,
+                            fixed_slit_size,
+                            irradiated_length,
+                            goniometer_radius
+                        )
 
-                                two_theta = slit_two_theta(
-                                    x_measured, x_data, input_format, output_format)
+                    y_data = apply_y_transformations(y_data, normalize_y, y_scale)
 
-                                if slit_conversion_type != "No conversion" and two_theta is not None:
-                                    y_data = apply_slit_conversion(
-                                        two_theta,
-                                        y_data,
-                                        slit_conversion_type,
-                                        fixed_slit_size,
-                                        irradiated_length,
-                                        goniometer_radius
-                                    )
+                    valid_mask = ~np.isnan(y_data)
+                    x_data = x_data[valid_mask]
+                    y_data = y_data[valid_mask]
 
-                                y_data = apply_y_transformations(y_data, normalize_y, y_scale)
+                    output_df = pd.DataFrame({
+                        'X': x_data,
+                        'Y': y_data
+                    })
 
-                                valid_mask = ~np.isnan(y_data)
-                                x_data = x_data[valid_mask]
-                                y_data = y_data[valid_mask]
+                    output = StringIO()
+                    if include_header:
+                        if output_format:
+                            x_label = get_axis_label(output_format, output_wavelength)
+                        else:
+                            x_label = "2θ (°)"
+                        y_label = get_y_axis_label(normalize_y, y_scale)
+                        output.write(f"# {x_label}\t{y_label}\n")
 
-                                output_df = pd.DataFrame({
-                                    'X': x_data,
-                                    'Y': y_data
-                                })
+                    output_df.to_csv(output, sep='\t', header=False,
+                                     index=False, float_format='%.6f')
+                    return output.getvalue()
 
-                                output = StringIO()
-                                if include_header:
-                                    if output_format:
-                                        x_label = get_axis_label(output_format, output_wavelength)
-                                    else:
-                                        x_label = "2θ (°)"
-                                    y_label = get_y_axis_label(normalize_y, y_scale)
-                                    output.write(f"# {x_label}\t{y_label}\n")
-
-                                output_df.to_csv(output, sep='\t', header=False,
-                                                 index=False, float_format='%.6f')
-
-                                new_filename = uploaded_file.name.rsplit('.', 1)[0] + '_converted.xy'
-                                zf.writestr(new_filename, output.getvalue())
-
-                    st.download_button(
-                        label="⬇️ Download ZIP",
-                        data=zip_buffer.getvalue(),
-                        file_name=zip_filename,
-                        mime="application/zip",
-                        type = "primary",
-                        width='stretch',
-                        on_click=log_download,
-                        args=("X/Y-Axis Converter",),
-                    )
+                batch_download(
+                    [(f.name.rsplit('.', 1)[0] + '_converted.xy', lambda df=df: _converted_text(df))
+                     for f, df in read_batch(uploaded_files, load_xy_file, lambda d: d is not None)],
+                    f"converted_xrd_files_{timestamp_suffix()}.zip", "X/Y-Axis Converter", "axis",
+                    zip_label="📦 Download All Converted Files (.zip)")
             else:
                 default_name = first_file.name.rsplit('.', 1)[0] + '_converted.xy'
                 download_filename = st.text_input("Output filename:", default_name)
