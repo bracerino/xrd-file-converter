@@ -166,7 +166,7 @@ def load_xy_file(uploaded_file):
 def convert_xaxis_data(x_values, input_format, output_format,
                        input_wavelength=None, output_wavelength=None):
     wavelength_map = {
-        '2theta_Cu': 1.54056,
+        '2theta_Cu': 1.540598,
         '2theta_Co': 1.78897,
         '2theta_Mo': 0.70932,
         '2theta_Cr': 2.28970,
@@ -384,12 +384,12 @@ def apply_y_transformations(y_data, normalize, y_scale):
 
 def get_axis_label(format_type, wavelength=None):
     labels = {
-        '2theta_Cu': '2θ (°) [Cu Kα, λ=1.54056Å]',
-        '2theta_Co': '2θ (°) [Co Kα, λ=1.78897Å]',
-        '2theta_Mo': '2θ (°) [Mo Kα, λ=0.70932Å]',
-        '2theta_Cr': '2θ (°) [Cr Kα, λ=2.28970Å]',
-        '2theta_Fe': '2θ (°) [Fe Kα, λ=1.93604Å]',
-        '2theta_Ag': '2θ (°) [Ag Kα, λ=0.55941Å]',
+        '2theta_Cu': '2θ (°) [Cu Kα1, λ=1.540598Å]',
+        '2theta_Co': '2θ (°) [Co Kα1, λ=1.78897Å]',
+        '2theta_Mo': '2θ (°) [Mo Kα1, λ=0.70932Å]',
+        '2theta_Cr': '2θ (°) [Cr Kα1, λ=2.28970Å]',
+        '2theta_Fe': '2θ (°) [Fe Kα1, λ=1.93604Å]',
+        '2theta_Ag': '2θ (°) [Ag Kα1, λ=0.55941Å]',
         '2theta_custom': f'2θ (°) [λ={wavelength:.5f}Å]' if wavelength else '2θ (°)',
         'd-spacing': 'd-spacing (Å)',
         'q-vector': 'q (Å⁻¹)'
@@ -513,12 +513,12 @@ def run_axis_converter():
                 ],
                 format_func=lambda x: {
                     'No conversion': 'No conversion',
-                    '2theta_Cu': '2θ (Copper Kα, λ=1.54056Å)',
-                    '2theta_Co': '2θ (Cobalt Kα, λ=1.78897Å)',
-                    '2theta_Mo': '2θ (Molybdenum Kα, λ=0.70932Å)',
-                    '2theta_Cr': '2θ (Chromium Kα, λ=2.28970Å)',
-                    '2theta_Fe': '2θ (Iron Kα, λ=1.93604Å)',
-                    '2theta_Ag': '2θ (Silver Kα, λ=0.55941Å)',
+                    '2theta_Cu': '2θ (Copper Kα1, λ=1.540598Å)',
+                    '2theta_Co': '2θ (Cobalt Kα1, λ=1.78897Å)',
+                    '2theta_Mo': '2θ (Molybdenum Kα1, λ=0.70932Å)',
+                    '2theta_Cr': '2θ (Chromium Kα1, λ=2.28970Å)',
+                    '2theta_Fe': '2θ (Iron Kα1, λ=1.93604Å)',
+                    '2theta_Ag': '2θ (Silver Kα1, λ=0.55941Å)',
                     '2theta_custom': '2θ (Custom wavelength)',
                     'd-spacing': 'd-spacing (Å)',
                     'q-vector': 'q-vector (Å⁻¹)'
@@ -531,9 +531,9 @@ def run_axis_converter():
                     "Input wavelength (Å):",
                     min_value=0.1,
                     max_value=10.0,
-                    value=1.54056,
+                    value=1.540598,
                     step=0.00001,
-                    format="%.5f"
+                    format="%.6f"
                 )
 
             if input_format != 'No conversion':
@@ -556,12 +556,12 @@ def run_axis_converter():
                     "Convert to:",
                     options=output_options,
                     format_func=lambda x: {
-                        '2theta_Cu': '2θ (Copper Kα, λ=1.54056Å)',
-                        '2theta_Co': '2θ (Cobalt Kα, λ=1.78897Å)',
-                        '2theta_Mo': '2θ (Molybdenum Kα, λ=0.70932Å)',
-                        '2theta_Cr': '2θ (Chromium Kα, λ=2.28970Å)',
-                        '2theta_Fe': '2θ (Iron Kα, λ=1.93604Å)',
-                        '2theta_Ag': '2θ (Silver Kα, λ=0.55941Å)',
+                        '2theta_Cu': '2θ (Copper Kα1, λ=1.540598Å)',
+                        '2theta_Co': '2θ (Cobalt Kα1, λ=1.78897Å)',
+                        '2theta_Mo': '2θ (Molybdenum Kα1, λ=0.70932Å)',
+                        '2theta_Cr': '2θ (Chromium Kα1, λ=2.28970Å)',
+                        '2theta_Fe': '2θ (Iron Kα1, λ=1.93604Å)',
+                        '2theta_Ag': '2θ (Silver Kα1, λ=0.55941Å)',
                         '2theta_custom': '2θ (Custom wavelength)',
                         'd-spacing': 'd-spacing (Å)',
                         'q-vector': 'q-vector (Å⁻¹)'
@@ -576,7 +576,7 @@ def run_axis_converter():
                         max_value=10.0,
                         value=1.78897,
                         step=0.00001,
-                        format="%.5f"
+                        format="%.6f"
                     )
             else:
                 output_format = None
