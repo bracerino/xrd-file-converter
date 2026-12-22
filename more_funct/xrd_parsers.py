@@ -651,7 +651,10 @@ def check_regular_grid(df, tolerance=0.05):
                     min_step=step, max_step=step, max_deviation=0.0)
     steps = np.diff(x)
     implied_step = (x[-1] - x[0]) / (n - 1)
-    median_step = float(np.median(steps))
+    # Repeated x values (e.g. several scans in one file) give zero steps. They
+    # are averaged on resampling, so they must not pull the median down to 0.
+    distinct = steps[steps > 1e-6]
+    median_step = float(np.median(distinct if len(distinct) else steps))
     if implied_step <= 0:
         max_dev = np.inf
     else:

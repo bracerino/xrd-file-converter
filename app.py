@@ -1398,8 +1398,8 @@ def run_data_converter():
                 return st.number_input(
                     f"Step for interpolation{' (°)' if is_2theta else ''}",
                     min_value=1e-6,
-                    value=float(f"{grid_info['median_step']:.6g}"),
-                    step=float(f"{grid_info['median_step'] / 10:.2g}"),
+                    value=max(1e-6, float(f"{grid_info['median_step']:.6g}")),
+                    step=max(1e-6, float(f"{grid_info['median_step'] / 10:.2g}")),
                     format="%.6f",
                     key=f"xy_interp_step_{st.session_state.uploader_key}",
                     help="Spacing of the regular grid written to the output file. "
