@@ -1246,6 +1246,9 @@ def run_data_converter():
 
     from more_funct.feedback import heading_with_feedback
     heading_with_feedback("### 📜 XRD File Format Converter (.xrdml, .ras, .rasx, .raw and others)", key="fb_btn_format")
+    # Plain sentence near the top: also gives search engines a description to show.
+    st.markdown("Free online tool for converting X-ray diffraction (XRD) data files between .xrdml, .ras, "
+                ".raw, .uxd, .xy, GSAS, TOPAS and FullProf formats.")
     with st.expander(f"How to **Cite**", icon="📚", expanded=False):
         st.markdown("""
         If you like the app, please cite the following source:
